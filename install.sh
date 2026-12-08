@@ -3,15 +3,18 @@
 # fcitx5 中文输入一键配置（Arch Linux + GNOME 51+ + Wayland）
 #
 # 功能:
-#   1. 安装 fcitx5 / 拼音 / GTK+Qt 输入法模块
+#   1. 安装 fcitx5 / 拼音 / GTK+Qt 输入法模块 / 中文维基词库 / Rime
 #   2. 写入输入法环境变量（~/.config/environment.d/im.conf）
 #   3. 写入经过验证的 fcitx5 配置：
-#        - 输入法组 [英文键盘, 拼音]，默认拼音
+#        - 输入法组 [英文键盘, 拼音, 万象]，默认拼音
 #        - 新窗口默认中文（ActiveByDefault=True）
 #        - Ctrl+Space 与 Shift 单键均可切换中英文
-#   4. 安装 kimpanel GNOME 扩展并打补丁（兼容 GNOME 51 删除的
+#        - 开启云拼音（百度后端）与预测
+#        - Ctrl+Alt+Space 在拼音 / 万象之间轮换
+#   4. 下载并安装万象拼音（Rime）
+#   5. 安装 kimpanel GNOME 扩展并打补丁（兼容 GNOME 51 删除的
 #      Meta.Backend.lock_layout_group API）
-#   5. 若安装了 Microsoft Edge，改为 XWayland 启动（否则 Wayland 原生模式
+#   6. 若安装了 Microsoft Edge，改为 XWayland 启动（否则 Wayland 原生模式
 #      无法使用 fcitx5 输入中文）
 #
 # 用法:
@@ -36,14 +39,39 @@ command -v sudo   >/dev/null || die "需要 sudo"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 
+# 在 fcitx5 的 ini 风格配置中设置一个键，保留其它内容和注释
+set_conf_key() {
+    local file="$1" key="$2" value="$3"
+    python3 - "$file" "$key" "$value" <<'PY'
+import re
+import sys
+
+path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    text = ""
+pattern = re.compile(r"^#?\s*" + re.escape(key) + r"\s*=.*$", re.MULTILINE)
+line = f"{key}={value}"
+if pattern.search(text):
+    text = pattern.sub(line, text, count=1)
+else:
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += line + "\n"
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
 # -----------------------------------------------------------------------------
-say "1/7 安装软件包"
+say "1/8 安装软件包"
 sudo pacman -S --needed --noconfirm \
     fcitx5 fcitx5-configtool fcitx5-gtk fcitx5-qt fcitx5-chinese-addons \
+    fcitx5-pinyin-zhwiki fcitx5-rime librime-data \
     git python
 
 # -----------------------------------------------------------------------------
-say "2/7 写入输入法环境变量"
+say "2/8 写入输入法环境变量"
 mkdir -p "$HOME/.config/environment.d"
 cat > "$HOME/.config/environment.d/im.conf" <<'EOF'
 GTK_IM_MODULE=fcitx
@@ -55,7 +83,7 @@ GLFW_IM_MODULE=fcitx
 EOF
 
 # -----------------------------------------------------------------------------
-say "3/7 停止正在运行的 fcitx5（避免退出时覆盖配置）"
+say "3/8 停止正在运行的 fcitx5（避免退出时覆盖配置）"
 if command -v fcitx5-remote >/dev/null && fcitx5-remote --check >/dev/null 2>&1; then
     fcitx5-remote -e >/dev/null 2>&1 || true
     for _ in $(seq 1 20); do
@@ -65,15 +93,15 @@ if command -v fcitx5-remote >/dev/null && fcitx5-remote --check >/dev/null 2>&1;
 fi
 
 FCITX_DIR="$HOME/.config/fcitx5"
-mkdir -p "$FCITX_DIR"
-for f in config profile; do
+mkdir -p "$FCITX_DIR/conf"
+for f in config profile conf/pinyin.conf conf/cloudpinyin.conf; do
     if [ -f "$FCITX_DIR/$f" ]; then
         cp -a "$FCITX_DIR/$f" "$FCITX_DIR/$f.bak-$TS"
     fi
 done
 
 # -----------------------------------------------------------------------------
-say "4/7 写入 fcitx5 配置"
+say "4/8 写入 fcitx5 配置"
 cat > "$FCITX_DIR/config" <<'EOF'
 # fcitx5 全局配置（由 install.sh 生成）
 #
@@ -82,6 +110,8 @@ cat > "$FCITX_DIR/config" <<'EOF'
 [Hotkey]
 EnumerateWithTriggerKeys=True
 ConsumeRedundantActivateKeys=False
+# 轮换输入法时跳过第一个（英文键盘），只在拼音/万象之间轮换
+EnumerateSkipFirst=True
 ModifierOnlyKeyTimeout=250
 
 [Hotkey/TriggerKeys]
@@ -91,6 +121,10 @@ ModifierOnlyKeyTimeout=250
 [Hotkey/AltTriggerKeys]
 # Shift 单键切换中英文（主用方式）
 0=Shift_L
+
+[Hotkey/EnumerateForwardKeys]
+# 中文激活状态下，在拼音 / 万象之间轮换切换
+0=Control+Alt+space
 
 [Hotkey/EnumerateGroupForwardKeys]
 0=Super+space
@@ -131,12 +165,54 @@ Name=pinyin
 # Layout
 # Layout=
 
+[Groups/0/Items/2]
+# Name
+Name=rime
+# Layout
+# Layout=
+
 [GroupOrder]
 0=默认
 EOF
 
+# 云拼音 + 预测（只改这几个键，保留其它已有设置）
+set_conf_key "$FCITX_DIR/conf/pinyin.conf" CloudPinyinEnabled True
+set_conf_key "$FCITX_DIR/conf/pinyin.conf" Prediction True
+set_conf_key "$FCITX_DIR/conf/cloudpinyin.conf" Backend Baidu
+set_conf_key "$FCITX_DIR/conf/cloudpinyin.conf" MinimumPinyinLength 4
+
 # -----------------------------------------------------------------------------
-say "5/7 安装 kimpanel 扩展并打补丁"
+say "5/8 安装万象拼音（Rime）"
+RIME_DIR="$HOME/.local/share/fcitx5/rime"
+if grep -qs 'wanxiang' "$RIME_DIR/default.yaml" 2>/dev/null; then
+    say "已存在万象拼音配置，跳过下载"
+else
+    WANXIANG_VERSION="${WANXIANG_VERSION:-}"
+    if [ -z "$WANXIANG_VERSION" ]; then
+        WANXIANG_VERSION="$(curl -fsSI --max-time 20 \
+            https://github.com/amzxyz/rime-wanxiang/releases/latest 2>/dev/null |
+            awk -F/ 'tolower($1) ~ /^location:/ {gsub(/\r/, "", $NF); print $NF}' |
+            tail -1 || true)"
+        [ -n "$WANXIANG_VERSION" ] || WANXIANG_VERSION="v18.2.4"
+    fi
+    say "下载万象拼音 $WANXIANG_VERSION（约 25MB）..."
+    wx_tmp="$(mktemp -d)"
+    wx_url="https://github.com/amzxyz/rime-wanxiang/releases/download/${WANXIANG_VERSION}/rime-wanxiang-base.zip"
+    if curl -fL --retry 3 --max-time 900 -o "$wx_tmp/wanxiang.zip" "$wx_url"; then
+        mkdir -p "$RIME_DIR"
+        if [ -f "$RIME_DIR/default.yaml" ]; then
+            cp -a "$RIME_DIR/default.yaml" "$RIME_DIR/default.yaml.bak-$TS"
+        fi
+        python3 -m zipfile -e "$wx_tmp/wanxiang.zip" "$RIME_DIR"
+        say "万象拼音已解压到 $RIME_DIR（首次切换到万象时需要部署，可能稍慢）"
+    else
+        warn "万象拼音下载失败（可手动安装或设置 WANXIANG_VERSION）；不影响拼音输入"
+    fi
+    rm -rf "$wx_tmp"
+fi
+
+# -----------------------------------------------------------------------------
+say "6/8 安装 kimpanel 扩展并打补丁"
 EXT_DIR="$HOME/.local/share/gnome-shell/extensions/kimpanel@kde.org"
 
 if [ ! -f "$EXT_DIR/metadata.json" ]; then
@@ -222,7 +298,7 @@ PY
 fi
 
 # -----------------------------------------------------------------------------
-say "6/7 配置 Microsoft Edge 使用 XWayland（如已安装）"
+say "7/8 配置 Microsoft Edge 使用 XWayland（如已安装）"
 EDGE_SYS="/usr/share/applications/microsoft-edge.desktop"
 if [ -f "$EDGE_SYS" ]; then
     mkdir -p "$HOME/.local/share/applications"
@@ -264,7 +340,7 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-say "7/7 启动 fcitx5 并导入当前会话环境"
+say "8/8 启动 fcitx5 并导入当前会话环境"
 export GTK_IM_MODULE=fcitx
 export QT_IM_MODULE=fcitx
 export QT_IM_MODULES="wayland;fcitx"
@@ -289,10 +365,13 @@ printf '\n'
 say "完成。接下来请："
 printf '  1. 注销并重新登录一次（使 environment.d 与 GNOME 扩展生效）\n'
 printf '  2. 打开任意输入框测试：默认应为中文；轻按 Shift 或 Ctrl+Space 切英文\n'
-printf '  3. 若使用 Edge，请完全退出（含后台进程）后重新打开\n'
+printf '  3. 中文状态下按 Ctrl+Alt+Space 在拼音 / 万象之间切换\n'
+printf '  4. 首次切换到万象会自动部署词典，可能等待几秒\n'
+printf '  5. 若使用 Edge，请完全退出（含后台进程）后重新打开\n'
 printf '\n'
 printf '验证方法：\n'
 printf '  fcitx5-remote -t        # 应能在 1（英文）与 2（中文）之间切换\n'
+printf '  fcitx5-remote -s rime   # 切到万象，再执行 fcitx5-remote -n 确认\n'
 printf '  fcitx5-diagnose         # 完整诊断\n'
 printf '\n'
-printf '已备份原配置：%s/{config,profile}.bak-%s\n' "$FCITX_DIR" "$TS"
+printf '已备份原配置：%s/{config,profile,conf/*.conf}.bak-%s\n' "$FCITX_DIR" "$TS"
